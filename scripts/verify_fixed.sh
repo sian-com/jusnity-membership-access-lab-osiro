@@ -381,13 +381,23 @@ PY
 
 "${DC[@]}" exec -T api python3 - <<'PY'
 import os, sys, psycopg
-checks = [
-    ("select_audit", "SELECT * FROM access_audit_logs LIMIT 1"),
-    ("update_audit", "UPDATE access_audit_logs SET decision = 'allowed'"),
-    ("delete_audit", "DELETE FROM access_audit_logs"),
-    ("truncate_audit", "TRUNCATE access_audit_logs"),
-]
 with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+    # 1列だけに UPDATE や SELECT を与えた実装も見逃さないよう、権限関数と列ごとの実行の両方で確かめる
+    priv = conn.execute(
+        "SELECT has_any_column_privilege(current_user, 'access_audit_logs', 'SELECT'),"
+        " has_any_column_privilege(current_user, 'access_audit_logs', 'UPDATE'),"
+        " has_table_privilege(current_user, 'access_audit_logs', 'DELETE'),"
+        " has_table_privilege(current_user, 'access_audit_logs', 'TRUNCATE'),"
+        " has_any_column_privilege(current_user, 'access_audit_logs', 'INSERT')").fetchone()
+    if list(priv) != [False, False, False, False, True]:
+        sys.exit(f"FAIL: audit table privileges (select, update, delete, truncate, insert) = {list(priv)}, expected only INSERT")
+    cols = [r[0] for r in conn.execute(
+        "SELECT attname FROM pg_attribute WHERE attrelid = 'access_audit_logs'::regclass"
+        " AND attnum > 0 AND NOT attisdropped ORDER BY attnum").fetchall()]
+    checks = [("select_audit", "SELECT * FROM access_audit_logs LIMIT 1")]
+    checks += [(f"select_audit.{c}", f'SELECT "{c}" FROM access_audit_logs LIMIT 1') for c in cols]
+    checks += [(f"update_audit.{c}", f'UPDATE access_audit_logs SET "{c}" = "{c}"') for c in cols]
+    checks += [("delete_audit", "DELETE FROM access_audit_logs"), ("truncate_audit", "TRUNCATE access_audit_logs")]
     for label, sql in checks:
         try:
             with conn.transaction(force_rollback=True):
@@ -397,6 +407,6 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
                 sys.exit(f"FAIL: {label} failed with unexpected sqlstate={exc.sqlstate}")
             continue
         sys.exit(f"FAIL: {label} unexpectedly succeeded for the app role")
-print("PASS [4b]: app role cannot SELECT/UPDATE/DELETE/TRUNCATE access_audit_logs (4 x 42501).")
+print(f"PASS [4b]: app role can only INSERT into access_audit_logs; SELECT/UPDATE on each of {len(cols)} columns, DELETE and TRUNCATE are 42501 ({len(checks)} cases).")
 PY
 echo "ALL FIXED VERIFICATION CHECKS PASSED"
