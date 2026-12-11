@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -53,9 +54,15 @@ def route_template(request: Request) -> str:
     return getattr(route, "path", None) or "unmatched"
 
 
+ID_RE = re.compile(r"[0-9]{1,12}")
+
+
 def target_ref(request: Request) -> str:
+    # 型の検証より前にも呼ばれるため、経路パラメータは数字だけのときに記録し、それ以外は invalid に置き換える
     params = request.path_params or {}
-    ref = ",".join(f"{k}={params[k]}" for k in sorted(params)) or "-"
+    ref = ",".join(
+        f"{k}={params[k]}" if ID_RE.fullmatch(str(params[k])) else f"{k}=invalid" for k in sorted(params)
+    ) or "-"
     return ref[:160]
 
 

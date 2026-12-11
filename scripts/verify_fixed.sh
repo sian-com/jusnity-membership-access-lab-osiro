@@ -310,6 +310,9 @@ checks = [
     ("select_home_address", "SELECT home_address FROM lab_members LIMIT 1"),
     ("select_star", "SELECT * FROM lab_members LIMIT 1"),
     ("update_legal_name", "UPDATE lab_members SET legal_name = 'x' WHERE member_id = 1001"),
+    ("update_email", "UPDATE lab_members SET email = 'x' WHERE member_id = 1001"),
+    ("update_phone", "UPDATE lab_members SET phone = 'x' WHERE member_id = 1001"),
+    ("update_home_address", "UPDATE lab_members SET home_address = 'x' WHERE member_id = 1001"),
     ("delete_member", "DELETE FROM lab_members WHERE member_id = 1001"),
 ]
 with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
@@ -326,7 +329,7 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         row = conn.execute("SELECT member_id, display_name, icon_url FROM lab_members WHERE member_id = 1001").fetchone()
     if row != (1001, "たろう", "https://icons.example.invalid/u/1001.png"):
         sys.exit(f"FAIL: app role cannot read public member columns: {row}")
-print("PASS [3b]: app role cannot read or change registered name/contact columns (7 x 42501) but can read public columns.")
+print("PASS [3b]: app role cannot read or change registered name/contact columns (10 x 42501) but can read public columns.")
 PY
 
 echo "=== [4] Layer 4 (operations): member-data access is recorded without personal data, append-only ==="
@@ -344,6 +347,7 @@ expect_status "$(http "$TMP_DIR/a6.json" demo_tok_member_yamada GET /api/communi
 expect_status "$(http "$TMP_DIR/a7.json" demo_tok_member_watanabe GET /api/communities/102/members)" 200 "audit 7"
 expect_status "$(http "$TMP_DIR/a8.json" - GET /api/me)" 401 "audit 8"
 expect_status "$(http "$TMP_DIR/a9.json" demo_tok_member_yamada GET /api/me)" 200 "audit 9 (not a member-data access; no row expected)"
+expect_status "$(http "$TMP_DIR/a10.json" - GET "/api/communities/x%27%3Cscript%3E/members")" 401 "audit 10 (non-numeric path parameter)"
 
 psql_db "SELECT coalesce(json_agg(t)::text, '[]') FROM (SELECT actor_member_id, endpoint_kind, target_ref, decision, returned_count FROM access_audit_logs WHERE log_id > ${start_max_id} ORDER BY log_id) t;" > "$TMP_DIR/audit.json"
 python3 - "$TMP_DIR/audit.json" <<'PY'
@@ -364,11 +368,12 @@ expected = [
     (1001, C, "community_id=101,member_id=1005", "denied_forbidden", 0),
     (1005, L, "community_id=102", "allowed", 3),
     (None, "/api/me", "-", "denied_unauthenticated", 0),
+    (None, L, "community_id=invalid", "denied_unauthenticated", 0),
 ]
 actual = [(r["actor_member_id"], r["endpoint_kind"], r["target_ref"], r["decision"], r["returned_count"]) for r in rows]
 if actual != expected:
     sys.exit(f"FAIL: audit rows mismatch\nexpected ({len(expected)}): {expected}\nactual   ({len(actual)}): {actual}")
-for secret in ("山田 太郎", "佐藤 花子", "伊藤 美咲", "渡辺 健太", "たろう", "けんた", "@example.invalid", "090-0000-", "demo_tok_", "invalid_token_lab_", "Bearer"):
+for secret in ("山田 太郎", "佐藤 花子", "伊藤 美咲", "渡辺 健太", "たろう", "けんた", "@example.invalid", "090-0000-", "demo_tok_", "invalid_token_lab_", "Bearer", "script", "x'"):
     if secret in raw:
         sys.exit(f"FAIL: '{secret}' leaked into access_audit_logs")
 print(f"PASS [4a]: all {len(actual)} member-data decisions matched 1-to-1 in access_audit_logs with no names, contact data, or tokens.")
