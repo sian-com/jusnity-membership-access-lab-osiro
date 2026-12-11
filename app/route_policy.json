@@ -1,13 +1,8 @@
 {
-  "default": "public",
+  "default": "member_only",
   "public": [
     "/",
     "/ready"
   ],
-  "member_only": [
-    "/api/me",
-    "/api/me/display-name",
-    "/api/communities",
-    "/api/communities/{community_id}/posts"
-  ]
+  "member_only": []
 }

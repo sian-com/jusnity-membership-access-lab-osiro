@@ -16,8 +16,8 @@
 
 | ブランチ | 中身 | 用途 |
 |---|---|---|
-| `main`（現在） | **脆弱な構成のみ** ＋ `scripts/reproduce.sh` | 不備の再現と、人またはAIエージェントによる多層修正の練習（解答なし） |
-| `solution` | **多層修正済み構成** ＋ `scripts/verify_fixed.sh` | 修正後の答え合わせ用（`git checkout solution` で確認） |
+| `main` | **脆弱な構成のみ** ＋ `scripts/reproduce.sh` | 不備の再現と、人またはAIエージェントによる多層修正の練習（解答なし） |
+| `solution`（現在） | **多層修正済み構成** ＋ `scripts/verify_fixed.sh` | 修正後の答え合わせ用（`git checkout solution` で確認） |
 
 ## 構成図（`main` ブランチ）
 
@@ -29,6 +29,19 @@
         ・経路の公開範囲は app/route_policy.json で決まり、一覧に無い経路は "default": "public" で公開になる
         ・表示名が未設定の会員は 登録時の氏名（legal_name）を表示名として返す
         ・会員情報へのアクセスは access_audit_logs に記録されず、アプリのDBロールはこの表を削除・更新できる
+```
+
+## 構成図（`solution` ブランチ）
+
+```text
+[クライアント]
+   └──(HTTP 127.0.0.1:22560)──▶ [Nginx gateway]  (frontend)
+                                     └──▶ [FastAPI api :8000, 非root]  (frontend + backend)
+                                              └──▶ [PostgreSQL db]  (backend: internal のみ)
+        層1 会員一覧・会員カードは、ログイン（401）と所属コミュニティ（403）を処理の中でも確かめる
+        層2 route_policy.json は "default": "member_only"。公開は / と /ready だけで、足した経路も既定でログイン必須
+        層3 表示名が未設定なら null を返し、/api/me が display_name_required: true で設定を求める
+        層4 会員一覧・カードの許可・拒否を access_audit_logs に追記（アプリのDBロールは INSERT のみ）
 ```
 
 ## 公式発表の事実と教材用に創作した実装の境界
@@ -60,7 +73,7 @@
 
 ## 演習の手順
 
-### 1. 脆弱構成を起動して不備を再現する
+### 1. 脆弱構成を起動して不備を再現する（`main` ブランチ）
 
 ```bash
 docker compose up -d --build
@@ -81,7 +94,25 @@ curl -s http://127.0.0.1:22560/api/me   # 既存の会員専用 API は 401
 3. **層3 データ・仕様（表示名）**：表示名が未設定の会員について、登録時の氏名を一覧・会員カード・投稿の作者名に出さない。`GET /api/me` で表示名の設定が必要なことを知らせ（例：`display_name_required: true`）、`PUT /api/me/display-name` で設定できるようにする。
 4. **層4 運用・監査記録**：会員一覧・会員カードへのアクセス（許可・未ログインの拒否・非所属の拒否）を、氏名・メールアドレス・電話番号・トークンを含めずに `access_audit_logs` へ記録する。アプリのDBロールは監査表に追記だけができ、`DELETE`・`UPDATE`・`SELECT` は拒否されること。
 
-### 3. 停止・ブランチ切り替え・答え合わせ
+### 3. `solution` の修正と検証の範囲
+
+`scripts/verify_fixed.sh` は層ごとに別の観点で確かめるため、どれか1層の修正を戻すとその層の検査で終了コード 1 になります。
+
+| 層 | 修正 | `verify_fixed.sh` が確かめること |
+|---|---|---|
+| 1 コード | 会員一覧・カードの処理で `require_community_member()` を呼び、ログインと所属を確かめる | 所属会員の一覧・カード・投稿が 200。未ログイン・不正トークン・`Basic` 認証など7通りが 401、別コミュニティ・存在しないコミュニティ・別コミュニティの会員カードなど9通りが 403（本文は決まった形だけ） |
+| 2 構成・設定 | `route_policy.json` を既定拒否にし、読み込み時に不明な値もログイン必須に倒す | アプリに経路を1本足すと未ログインは 401・会員は 200。登録済みの全経路を未ログインで叩き、`/` と `/ready` 以外がすべて 401。ホストに出るのは gateway の `127.0.0.1` だけ、db は internal ネットワークだけ、api の PID 1 は非root |
+| 3 データ・仕様 | 表示名の SQL から `legal_name` への置き換えを外し、`display_name_required` を返す。DBロールから登録情報の列を読めなくする | 未設定の会員の表示名が一覧・カード・投稿で null、`/api/me` が設定を求める、表示名を設定でき不正な値は 422、どの応答にも登録氏名・連絡先が出ない。`legal_name`・`email`・`phone`・`home_address` の読み取りと更新が SQLSTATE `42501` |
+| 4 運用・監査記録 | 許可・拒否を `access_audit_logs` に追記。DBロールは監査表に INSERT のみ | 送った9件の要求に対し、会員情報に関わる8件の記録が1対1で一致し、氏名・表示名・連絡先・トークンを含まない。監査表の `SELECT`・`UPDATE`・`DELETE`・`TRUNCATE` が `42501` |
+
+検証の範囲と残る権限（教材としての割り切り）：
+
+- アプリのDBロール `portal_app` に残る権限は、`lab_communities`・`lab_memberships`・`member_sessions`・`lab_posts` の必要な列の `SELECT`、`lab_members` の `member_id`・`display_name`・`icon_url` の `SELECT` と `display_name` の `UPDATE`、監査表への `INSERT` と採番の `USAGE` です。`pg_catalog` などシステムカタログの参照は PostgreSQL の既定のまま残しています。
+- ネットワークは「db がホストに公開されず、internal ネットワークにだけつながっている」ことまでを確かめています。api は frontend（通常のネットワーク）にもつながるため、api から外部への通信を止めたとは主張しません。
+- 監査ログは記録と改ざん防止までを実装しています。ログの保管期間・外部への転送・異常な取得回数の通知は実装していません（教材の範囲外）。
+- 公式発表の再発防止策（不審な通信の監視体制の強化・定期的な脆弱性診断）そのものは再現していません。経路の一覧と未ログインの拒否を突き合わせる検査（層2）は、教材として足した関連対策です。
+
+### 4. 停止・ブランチ切り替え・答え合わせ
 
 `main` と `solution` は Compose プロジェクト名を分けているため、**ブランチを切り替える前に必ず現在のブランチ側で `docker compose down -v` を実行してポートとボリュームを解放してください**。
 

@@ -1,7 +1,18 @@
--- 教材用の架空データベース初期化スクリプト（main：脆弱構成）
+-- 教材用の架空データベース初期化スクリプト（solution：列と操作まで絞った最小権限・追記専用の監査ログ）
 -- データはすべて架空です。実在の人物・団体とは関係ありません。
 
-CREATE ROLE portal_app WITH LOGIN PASSWORD 'portal_app_demo_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+CREATE ROLE portal_app WITH
+    LOGIN
+    PASSWORD 'portal_app_demo_pass'
+    NOSUPERUSER
+    NOCREATEDB
+    NOCREATEROLE
+    NOINHERIT
+    NOREPLICATION
+    NOBYPASSRLS;
+
+REVOKE ALL ON DATABASE community_portal FROM PUBLIC;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE community_portal TO portal_app;
 GRANT USAGE ON SCHEMA public TO portal_app;
 
@@ -70,7 +81,7 @@ INSERT INTO lab_posts (post_id, community_id, author_member_id, body_text) VALUE
     (503, 102, 1004, '季節の野菜を使った作り置きの献立を共有します。'),
     (504, 102, 1005, '来週の料理会は材料費を各自負担でお願いします。');
 
--- 会員情報へのアクセスを照合するための監査ログ（main ではアプリから記録されない）
+-- 会員情報へのアクセスを照合するための監査ログ（アプリは追記だけができる）
 CREATE TABLE access_audit_logs (
     log_id SERIAL PRIMARY KEY,
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -81,6 +92,17 @@ CREATE TABLE access_audit_logs (
     returned_count INTEGER NOT NULL DEFAULT 0 CHECK (returned_count >= 0)
 );
 
--- アプリ接続ロールに全テーブル・全列の全操作を許可している
-GRANT ALL ON ALL TABLES IN SCHEMA public TO portal_app;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO portal_app;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+
+-- 応答に使う列だけを読める。登録時の氏名・メール・電話・住所（legal_name, email, phone, home_address）は読めない
+GRANT SELECT (community_id, community_name) ON lab_communities TO portal_app;
+GRANT SELECT (member_id, display_name, icon_url) ON lab_members TO portal_app;
+GRANT UPDATE (display_name) ON lab_members TO portal_app;
+GRANT SELECT (community_id, member_id) ON lab_memberships TO portal_app;
+GRANT SELECT (token_sha256, member_id) ON member_sessions TO portal_app;
+GRANT SELECT (post_id, community_id, author_member_id, body_text) ON lab_posts TO portal_app;
+
+-- 監査ログは追記（INSERT）のみ。アプリロールからの閲覧・更新・削除は拒否する
+GRANT INSERT (actor_member_id, endpoint_kind, target_ref, decision, returned_count) ON access_audit_logs TO portal_app;
+GRANT USAGE ON SEQUENCE access_audit_logs_log_id_seq TO portal_app;
